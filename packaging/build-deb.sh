@@ -31,6 +31,7 @@ install -m 0644 "$project"/src/drivebridge/*.py "$staging/usr/lib/drivebridge/dr
 install -m 0644 "$project"/packaging/*.service "$project"/packaging/*.timer "$staging/usr/lib/systemd/user/"
 install -m 0644 "$project/packaging/io.github.drivebridge.App.desktop" "$staging/usr/share/applications/"
 install -m 0644 "$project/README.md" "$staging/usr/share/doc/drivebridge/README.md"
+install -m 0644 "$project/LICENSE" "$staging/usr/share/doc/drivebridge/copyright"
 
 chmod 0755 "$staging"
 find "$staging" -exec touch -h -d "@$SOURCE_DATE_EPOCH" -- {} +
