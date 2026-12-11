@@ -1,0 +1,166 @@
+#!/usr/bin/python3 -I
+"""Install Drive Bridge and its compatible rclone dependency on Ubuntu."""
+
+import argparse
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from urllib.request import urlopen
+
+
+MIN_RCLONE = "1.68.0"
+RCLONE_RELEASE = "1.76.1"
+# From the signed SHA256SUMS at downloads.rclone.org/v1.76.1/.
+RCLONE_PACKAGES = {
+    "amd64": ("amd64", "4518e2fe43af85d241153f03e85e0fc16f52d89c07425fc500cfa23b8b59d108"),
+    "arm64": ("arm64", "9265560cfed1f2aad3f1db645cc807df1d635e7d0db276343f1f5d3dd94b9163"),
+    "armhf": ("arm-v7", "adac9643351e9f11453dfdf248886cc66d3b1f5e7aef46e857635172149bb32e"),
+    "i386": ("386", "452da5bb0a1be226db728604929b9560d0e337fc7e00be5c31e174a388f5e088"),
+}
+
+
+def version_at_least(version: str | None, minimum: str) -> bool:
+    return version is not None and subprocess.run(
+        ["dpkg", "--compare-versions", version, "ge", minimum], check=False
+    ).returncode == 0
+
+
+def installed_version(name: str) -> str | None:
+    result = subprocess.run(
+        ["dpkg-query", "-W", "-f=${Status}\t${Version}", name],
+        capture_output=True, text=True, check=False,
+    )
+    status, _, version = result.stdout.partition("\t")
+    return version if result.returncode == 0 and status == "install ok installed" else None
+
+
+def package_field(path: Path, field: str) -> str:
+    return subprocess.check_output(["dpkg-deb", "--field", str(path), field], text=True).strip()
+
+
+def download_rclone(directory: Path) -> Path:
+    arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
+    if arch not in RCLONE_PACKAGES:
+        raise RuntimeError(f"Install rclone {MIN_RCLONE} or newer for {arch} and run setup again.")
+    release_arch, expected_sha = RCLONE_PACKAGES[arch]
+    filename = f"rclone-v{RCLONE_RELEASE}-linux-{release_arch}.deb"
+    path = directory / filename
+    print(f"Downloading rclone {RCLONE_RELEASE} for {arch}…", flush=True)
+    url = f"https://downloads.rclone.org/v{RCLONE_RELEASE}/{filename}"
+    wget = shutil.which("wget")
+    if wget is None:
+        with urlopen(url, timeout=30) as source, path.open("xb") as target:
+            shutil.copyfileobj(source, target, 1024 * 1024)
+    else:
+        subprocess.run(
+            [wget, "--timeout=30", "--tries=2", "--no-verbose", "-O", str(path), url], check=True
+        )
+    with path.open("rb") as file:
+        actual_sha = hashlib.file_digest(file, "sha256").hexdigest()
+    if actual_sha != expected_sha:
+        raise RuntimeError("The rclone download failed its SHA-256 check.")
+    if (package_field(path, "Package"), package_field(path, "Version"), package_field(path, "Architecture")) != (
+        "rclone", RCLONE_RELEASE, arch
+    ):
+        raise RuntimeError("The downloaded rclone package does not match this system.")
+    return path
+
+
+def install_with_packagekit(packages: list[Path]) -> bool:
+    try:
+        import gi
+
+        gi.require_version("PackageKitGlib", "1.0")
+        from gi.repository import Gio, GLib, PackageKitGlib as PK
+    except (ImportError, ValueError):
+        executable = shutil.which("pkcon")
+        if executable is None:
+            return False
+        subprocess.run([executable, "install-local", *map(str, packages)], check=True)
+        return True
+
+    client = PK.Client.new()
+    client.set_interactive(True)
+    print("Installing with Ubuntu’s desktop package installer…", flush=True)
+    try:
+        result = client.install_files(
+            1 << int(PK.TransactionFlagEnum.NONE), list(map(str, packages)), None, lambda *_: None
+        )
+    except GLib.Error as exc:
+        if any(exc.matches(Gio.dbus_error_quark(), error) for error in (
+            Gio.DBusError.SERVICE_UNKNOWN, Gio.DBusError.NAME_HAS_NO_OWNER, Gio.DBusError.NOT_SUPPORTED,
+        )):
+            return False
+        raise RuntimeError(exc.message) from exc
+    error = result.get_error_code()
+    if error is not None:
+        if error.get_code() == PK.ErrorEnum.NOT_SUPPORTED:
+            return False
+        raise RuntimeError(error.get_details() or error.get_code().value_nick)
+    if result.get_exit_code() != PK.ExitEnum.SUCCESS:
+        raise RuntimeError(f"PackageKit finished with status {result.get_exit_code().value_nick}.")
+    return True
+
+
+def install(package: Path, version: str) -> None:
+    cache = Path.home() / ".cache"
+    cache.mkdir(mode=0o700, exist_ok=True)
+    # PackageKit must be able to see the file from its own service environment.
+    with tempfile.TemporaryDirectory(prefix="drivebridge-setup-", dir=cache) as temporary:
+        packages = []
+        if not version_at_least(installed_version("rclone"), MIN_RCLONE):
+            packages.append(download_rclone(Path(temporary)))
+        if not version_at_least(installed_version("drivebridge"), version):
+            packages.append(package)
+        if packages and not install_with_packagekit(packages):
+            print("Using apt to install the local packages…", flush=True)
+            subprocess.run(["sudo", "apt-get", "install", *map(str, packages)], check=True)
+
+    if not version_at_least(installed_version("rclone"), MIN_RCLONE):
+        raise RuntimeError(f"Setup could not verify an installed rclone {MIN_RCLONE} or newer.")
+    if not version_at_least(installed_version("drivebridge"), version):
+        raise RuntimeError(f"Setup could not verify an installed Drive Bridge {version} or newer.")
+    try:
+        subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(
+            "The packages are installed. Run setup again from your signed-in Ubuntu desktop "
+            "to reload the user services."
+        ) from exc
+
+
+def main() -> int:
+    script = Path(__file__).resolve()
+    suffix = script.name.removeprefix("setup-drivebridge-")
+    default_package = script.with_name(f"drivebridge_{suffix}_all.deb") if suffix != script.name else None
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("package", type=Path, nargs="?", default=default_package, help="Drive Bridge .deb to install")
+    args = parser.parse_args()
+    package = args.package
+    if package is None:
+        parser.error("Pass the path to the Drive Bridge .deb.")
+    if os.getuid() == 0:
+        parser.error("Run setup as your desktop user. The installer will request administrator access.")
+    try:
+        package = package.resolve(strict=True)
+        if package_field(package, "Package") != "drivebridge":
+            raise RuntimeError("Choose the Drive Bridge .deb beside this installer.")
+        version = package_field(package, "Version")
+        if not re.fullmatch(r"[0-9][a-zA-Z0-9.+:~\-]*", version):
+            raise RuntimeError("The Drive Bridge package has an invalid version.")
+        install(package, version)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        print(f"Drive Bridge setup: {exc}", file=sys.stderr)
+        return 1
+    print(f"Drive Bridge {installed_version('drivebridge')} and rclone {installed_version('rclone')} are installed.")
+    print("Open Drive Bridge from the applications menu.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

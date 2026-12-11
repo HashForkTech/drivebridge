@@ -1,0 +1,7 @@
+#!/usr/bin/python3 -I
+import sys
+
+sys.path.insert(0, "/usr/lib/drivebridge")
+from drivebridge.__main__ import main
+
+raise SystemExit(main())

@@ -1,0 +1,10 @@
+Package: drivebridge
+Version: 0.1.0
+Section: utils
+Priority: optional
+Architecture: all
+Maintainer: Drive Bridge local package <drivebridge@localhost>
+Depends: python3, python3-gi, gir1.2-gtk-4.0, fuse3, rclone (>= 1.68.0)
+Description: Google Drive mount and offline file synchronization
+ Mounts a personal Google Drive in the user's home directory and keeps
+ selected files and folders available in a local offline mirror.

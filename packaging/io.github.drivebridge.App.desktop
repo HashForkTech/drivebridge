@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Drive Bridge
+Comment=Browse Google Drive and sync offline files
+Exec=drivebridge
+Icon=drive-harddisk
+Terminal=false
+StartupNotify=true
+Categories=Utility;FileTools;

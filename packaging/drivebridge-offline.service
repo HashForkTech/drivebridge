@@ -1,0 +1,6 @@
+[Unit]
+Description=Drive Bridge offline file synchronization
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/drivebridge sync-offline

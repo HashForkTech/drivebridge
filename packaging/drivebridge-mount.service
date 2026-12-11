@@ -1,0 +1,12 @@
+[Unit]
+Description=Drive Bridge Google Drive mount
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/drivebridge mount
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=90s
+
+[Install]
+WantedBy=default.target
